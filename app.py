@@ -1,92 +1,156 @@
-from flask import Flask, request, redirect
+import json, os, re, secrets, unicodedata
+from datetime import datetime, timezone, timedelta
+from flask import Flask, request, abort, render_template_string
+from werkzeug.security import generate_password_hash, check_password_hash
 
 app = Flask(__name__)
-deseos = []  # aquí se guardan los deseos secretos
+DATA = "datos.json"
+META = datetime(2027, 1, 1, 0, 0, tzinfo=timezone(timedelta(hours=-7)))
 
-HTML = """
-<!DOCTYPE html>
-<html lang="es">
-<head>
-<meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>El Brindis</title>
+def cargar():
+    if os.path.exists(DATA):
+        with open(DATA, encoding="utf-8") as f:
+            return json.load(f)
+    return {"personas": {}}
+
+def guardar(d):
+    with open(DATA, "w", encoding="utf-8") as f:
+        json.dump(d, f, ensure_ascii=False, indent=2)
+
+def slug(nombre):
+    s = unicodedata.normalize("NFKD", nombre).encode("ascii", "ignore").decode()
+    s = re.sub(r"[^a-zA-Z0-9]+", "-", s).strip("-").lower()
+    return s or "amigo"
+
+CSS = """
 <style>
-  body { margin:0; font-family: Georgia, serif; background:#f7f1e5; color:#2b2118; text-align:center; }
-  h1 { font-size:42px; font-style:italic; margin:40px 20px 10px; }
-  h1 span { color:#b08d3e; }
-  p { padding:0 25px; line-height:1.5; }
-  .cajas { font-size:70px; margin:35px 0; }
-  .cajas span { cursor:pointer; display:inline-block; transition:.2s; }
-  .cajas span:hover { transform:scale(1.15) rotate(-5deg); }
-  #cuenta { display:flex; justify-content:center; gap:25px; margin:30px 0; }
-  #cuenta b { font-size:42px; display:block; }
-  #cuenta small { letter-spacing:2px; }
-  form { background:white; margin:20px; padding:20px; border-radius:20px; }
-  input, textarea { width:90%; padding:12px; margin:8px 0; border:1px solid #ddd; border-radius:12px; font-size:16px; }
-  button { width:95%; padding:15px; border:0; border-radius:30px; background:#2b2118; color:white; font-size:17px; cursor:pointer; }
+body{margin:0;font-family:Arial,sans-serif;background:#0b1026;color:#fff;text-align:center;padding:30px 18px}
+.caja{max-width:560px;margin:auto;background:#171d3d;padding:28px;border-radius:20px}
+input,textarea{width:100%;box-sizing:border-box;padding:14px;margin:8px 0;border:0;border-radius:12px;font-size:16px}
+button{width:100%;padding:15px;border:0;border-radius:12px;background:#f5c542;font-size:17px;font-weight:bold;cursor:pointer}
+a{color:#f5c542;word-break:break-all}
+.regalo{background:#232a52;padding:16px;border-radius:14px;margin:12px 0;text-align:left}
+#cuenta{font-size:28px;font-weight:bold;color:#f5c542}
 </style>
-</head>
-<body>
-  <p><i>El Brindis</i> 🥂</p>
-  <h1>Buenos deseos secretos<br><span>para Año Nuevo</span></h1>
-  <p>Toca una caja, deja tu deseo y se abrirá el 1 de enero a medianoche.</p>
-
-  <div class="cajas">
-    <span onclick="elegir()">🎁</span>
-    <span onclick="elegir()">🥂</span>
-    <span onclick="elegir()">🎁</span>
-  </div>
-
-  <p>Faltan para abrir los mensajes</p>
-  <div id="cuenta">
-    <div><b id="d">0</b><small>DÍAS</small></div>
-    <div><b id="h">0
-    </b><small>HORAS</small></div>
-    <div><b id="m">0</b><small>MIN</small></div>
-    <div><b id="s">0</b><small>SEG</small></div>
-  </div>
-
-  <form method="POST" action="/deseo" id="formulario">
-    <h3>Deja tu deseo secreto</h3>
-    <input name="nombre" placeholder="Tu nombre" required>
-    <textarea name="mensaje" placeholder="Escribe tu buen deseo..." required></textarea>
-    <button>Guardar mi deseo</button>
-  </form>
-
-  <p>Ya van {{ total }} deseos guardados</p>
-
 <script>
-function elegir() {
-  document.getElementById("formulario").scrollIntoView({behavior:"smooth"});
+function tick(){
+  let falta = new Date("2027-01-01T00:00:00-07:00") - new Date();
+  let el = document.getElementById("cuenta");
+  if(!el) return;
+  if(falta <= 0){ el.textContent = "¡Feliz Año Nuevo! 🎉"; return; }
+  let s = Math.floor(falta/1000);
+  el.textContent = Math.floor(s/86400)+" días · "+Math.floor(s%86400/3600)+" h · "+Math.floor(s%3600/60)+" min · "+(s%60)+" s";
 }
-function actualizar() {
-  const ahora = new Date();
-  let meta = new Date(ahora.getFullYear() + 1, 0, 1, 0, 0, 0);
-  let dif = meta - ahora;
-  document.getElementById("d").textContent = Math.floor(dif / 86400000);
-  document.getElementById("h").textContent = Math.floor(dif / 3600000) % 24;
-  document.getElementById("m").textContent = Math.floor(dif / 60000) % 60;
-  document.getElementById("s").textContent = Math.floor(dif / 1000) % 60;
-}
-setInterval(actualizar, 1000);
-actualizar();
+setInterval(tick,1000); window.onload=tick;
 </script>
-</body>
-</html>
 """
 
 @app.route("/")
 def inicio():
-    return HTML.replace("{{ total }}", str(len(deseos)))
+    return render_template_string(CSS + """
+    <div class="caja">
+      <h1>🥂 Buenos deseos secretos</h1>
+      <p id="cuenta"></p>
+      <p>Crea tu link personal y compártelo para que te dejen regalos.</p>
+      <form method="post" action="/crear">
+        <input name="nombre" placeholder="Tu nombre" maxlength="40" required>
+        <input name="contra" type="password" placeholder="Crea una contraseña" minlength="4" required>
+        <button>Crear mi link 🎁</button>
+      </form>
+      <p>Guarda bien tu contraseña, con esa abres tus regalos.</p>
+    </div>
+    """)
 
-@app.route("/deseo", methods=["POST"])
-def guardar():
-    deseos.append({
-        "nombre": request.form["nombre"],
-        "mensaje": request.form["mensaje"]
-    })
-    print("Nuevo deseo:", deseos[-1])
-    return redirect("/")
+@app.route("/crear", methods=["POST"])
+def crear():
+    nombre = request.form["nombre"].strip()
+    d = cargar()
+    pid = slug(nombre) + "-" + secrets.token_hex(2)
+    d["personas"][pid] = {
+        "nombre": nombre,
+        "contra": generate_password_hash(request.form["contra"]),
+        "deseos": [],
+    }
+    guardar(d)
+    base = request.host_url.rstrip("/")
+    return render_template_string(CSS + """
+    <div class="caja">
+      <h1>¡Listo, {{nombre}}! 🎁</h1>
+      <p><b>Comparte este link para que te dejen regalos:</b></p>
+      <p><a href="{{base}}/para/{{pid}}">{{base}}/para/{{pid}}</a></p>
+      <p>Para abrirlos a medianoche, entra a tu mismo link,
+      dale a <b>Abrir mis regalos</b> y pon tu contraseña.</p>
+    </div>
+    """, nombre=nombre, base=base, pid=pid)
+
+@app.route("/para/<pid>", methods=["GET", "POST"])
+def para(pid):
+    d = cargar()
+    p = d["personas"].get(pid)
+    if not p:
+        abort(404)
+    if request.method == "POST":
+        p["deseos"].append({
+            "de": request.form["de"].strip()[:40],
+            "mensaje": request.form["mensaje"].strip()[:500],
+        })
+        guardar(d)
+        return render_template_string(CSS + """
+        <div class="caja"><h1>🎁 ¡Guardado!</h1>
+        <p>Tu deseo para {{nombre}} se abre a medianoche.</p></div>
+        """, nombre=p["nombre"])
+    return render_template_string(CSS + """
+    <div class="caja">
+      <h1>🎁 Un regalo para {{nombre}}</h1>
+      <p id="cuenta"></p>
+      <form method="post">
+        <input name="de" placeholder="Tu nombre" maxlength="40" required>
+        <textarea name="mensaje" rows="5" placeholder="Escribe tu deseo secreto..." maxlength="500" required></textarea>
+        <button>Guardar mi deseo</button>
+      </form>
+      <p>Ya lleva {{total}} regalo(s) guardado(s).</p>
+      <p><a href="/abrir/{{pid}}">¿Eres {{nombre}}? Abrir mis regalos</a></p>
+    </div>
+    """, nombre=p["nombre"], total=len(p["deseos"]), pid=pid)
+
+@app.route("/abrir/<pid>", methods=["GET", "POST"])
+def abrir(pid):
+    d = cargar()
+    p = d["personas"].get(pid)
+    if not p:
+        abort(404)
+    error = ""
+    if request.method == "POST":
+        if not check_password_hash(p["contra"], request.form["contra"]):
+            error = "Contraseña incorrecta."
+        else:
+            abierto = datetime.now(timezone(timedelta(hours=-7))) >= META
+            return render_template_string(CSS + """
+            <div class="caja">
+              <h1>🥂 Tus regalos, {{nombre}}</h1>
+              <p id="cuenta"></p>
+              {% if not abierto %}
+                <p>Tienes <b>{{total}}</b> regalo(s) esperando. Se abren a medianoche.</p>
+              {% elif not deseos %}
+                <p>Todavía no te dejaron regalos.</p>
+              {% else %}
+                {% for x in deseos %}
+                  <div class="regalo"><b>{{x.de}}</b><p>{{x.mensaje}}</p></div>
+                {% endfor %}
+              {% endif %}
+            </div>
+            """, nombre=p["nombre"], total=len(p["deseos"]),
+                 deseos=p["deseos"], abierto=abierto)
+    return render_template_string(CSS + """
+    <div class="caja">
+      <h1>🔒 Regalos de {{nombre}}</h1>
+      <p>{{error}}</p>
+      <form method="post">
+        <input name="contra" type="password" placeholder="Tu contraseña" required>
+        <button>Abrir mis regalos</button>
+      </form>
+    </div>
+    """, nombre=p["nombre"], error=error)
 
 if __name__ == "__main__":
-    app.run(debug=True)
+    app.run(host="0.0.0.0", port=int(os.environ.get("PORT", 5000)))
